@@ -52,10 +52,20 @@ function Header({ title, showBack = false, rightAction = null }) {
   return (
     <header style={styles.header}>
       <div style={styles.headerLeft}>
-        {showBack && (
-          <button type="button" style={styles.backBtn} onClick={() => navigate(-1)}>
+        {showBack ? (
+          <button
+            type="button"
+            style={styles.backBtn}
+            onClick={() => navigate(-1)}
+          >
             ←
           </button>
+        ) : (
+          <img
+            src="/IFPE.png"
+            alt="IFPE"
+            style={styles.logo}
+          />
         )}
         <h1 style={styles.headerTitle}>{title}</h1>
       </div>
@@ -89,8 +99,6 @@ function TabBar() {
   const location = useLocation();
   const isAdm = usuario?.role === "ROLE_ADM";
 
-  // ADM: Painel | Materiais | Solicitações | Auditoria | Perfil
-  // (Movimentações continua acessível pelo Dashboard / rotas, sem lotar a tab bar)
   const tabs = isAdm
     ? [
         {
@@ -211,7 +219,6 @@ function AppRoutes() {
   return (
     <Routes>
       <Route element={<AppLayout />}>
-        {/* ===== DASHBOARD (ADM) ===== */}
         {isAdm && (
           <Route
             path="/dashboard"
@@ -224,7 +231,6 @@ function AppRoutes() {
           />
         )}
 
-        {/* ===== AUDITORIA (ADM) ===== */}
         {isAdm && (
           <Route
             path="/auditoria"
@@ -237,7 +243,6 @@ function AppRoutes() {
           />
         )}
 
-        {/* ===== MATERIAIS ===== */}
         <Route path="/materiais">
           <Route
             index
@@ -316,7 +321,6 @@ function AppRoutes() {
           />
         </Route>
 
-        {/* ===== MOVIMENTAÇÕES (ADM) — rota mantida, link no Dashboard ===== */}
         {isAdm && (
           <Route
             path="/movimentacoes"
@@ -329,7 +333,6 @@ function AppRoutes() {
           />
         )}
 
-        {/* ===== SOLICITAÇÕES (ADM) ===== */}
         {isAdm && (
           <Route
             path="/solicitacoes"
@@ -342,7 +345,6 @@ function AppRoutes() {
           />
         )}
 
-        {/* ===== PERFIL ===== */}
         <Route
           path="/perfil"
           element={
@@ -354,7 +356,6 @@ function AppRoutes() {
         />
       </Route>
 
-      {/* Redirect padrão */}
       <Route path="*" element={<Navigate to={homePath} replace />} />
     </Routes>
   );
@@ -370,7 +371,6 @@ export default function App() {
   );
 }
 
-// ====================== ESTILOS ======================
 const styles = {
   appLayout: {
     display: "flex",
@@ -399,6 +399,12 @@ const styles = {
     display: "flex",
     alignItems: "center",
     gap: 10,
+  },
+  logo: {
+    width: 28,
+    height: 28,
+    objectFit: "contain",
+    flexShrink: 0,
   },
   headerTitle: {
     fontSize: 17,

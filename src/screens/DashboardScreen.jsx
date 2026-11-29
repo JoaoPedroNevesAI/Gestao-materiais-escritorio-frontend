@@ -10,6 +10,7 @@ import {
   IoRefreshOutline,
   IoChevronForward,
   IoCheckmarkDoneOutline,
+  IoCloseCircleOutline,
 } from "react-icons/io5";
 import api from "../services/api";
 import Toast from "../components/Toast";
@@ -21,7 +22,6 @@ const IFPE = {
   primaryText: "#14532d",
 };
 
-/** Status que contam como "concluída / aprovada" (ajuste se o back usar outros nomes) */
 const STATUS_MOV_CONCLUIDA = new Set([
   "APROVADA",
   "APROVADO",
@@ -36,21 +36,107 @@ const STATUS_MOV_PENDENTE = new Set([
   "SOLICITADA",
   "SOLICITADO",
 ]);
-const STATUS_MANUT_CONCLUIDA = new Set([
+const STATUS_MANUT_APROVADA = new Set([
   "CONCLUIDA",
   "CONCLUIDO",
   "APROVADA",
   "APROVADO",
   "FINALIZADA",
+  "FINALIZADO",
+  "RESOLVIDA",
+  "RESOLVIDO",
+  "FECHADA",
+  "FECHADO",
 ]);
-const STATUS_MANUT_PENDENTE = new Set(["PENDENTE", "AGUARDANDO"]);
+const STATUS_MANUT_REPROVADA = new Set([
+  "REPROVADA",
+  "REPROVADO",
+  "NEGADA",
+  "NEGADO",
+  "CANCELADA",
+  "CANCELADO",
+  "RECUSADA",
+  "RECUSADO",
+]);
+const STATUS_MANUT_PENDENTE = new Set([
+  "PENDENTE",
+  "AGUARDANDO",
+  "SOLICITADA",
+  "SOLICITADO",
+  "EM_ANDAMENTO",
+  "ABERTA",
+  "ABERTO",
+]);
 
 function normalizarStatus(s) {
   return String(s || "")
     .trim()
     .toUpperCase()
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, "_");
+}
+
+/** Aceita status em vários campos que o back costuma usar */
+function obterStatus(item) {
+  if (!item || typeof item !== "object") return "";
+  return normalizarStatus(
+    item.status ??
+      item.situacao ??
+      item.estado ??
+      item.statusManutencao ??
+      item.statusSolicitacao ??
+      item.situacaoManutencao ??
+      ""
+  );
+}
+
+function extrairLista(data) {
+  if (!data) return [];
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data.content)) return data.content;
+  if (Array.isArray(data.data)) return data.data;
+  if (Array.isArray(data.manutencoes)) return data.manutencoes;
+  if (Array.isArray(data.items)) return data.items;
+  return [];
+}
+
+async function carregarManutencoes() {
+  const candidatos = [
+    "/manutencao",
+    "/manutencao/todas",
+    "/manutencao/historico",
+    "/manutencoes",
+  ];
+  let lista = [];
+  let pendentesApi = null;
+
+  for (const path of candidatos) {
+    try {
+      const res = await api.get(path);
+      const arr = extrairLista(res.data);
+      if (arr.length > lista.length) lista = arr;
+      // se veio algo, já serve; continua só se lista vazia
+      if (lista.length > 0 && path === "/manutencao") break;
+    } catch {
+      // tenta próximo
+    }
+  }
+
+  try {
+    const resPend = await api.get("/manutencao/pendentes");
+    const pend = extrairLista(resPend.data);
+    pendentesApi = pend;
+    // une pendentes que não estejam na lista geral
+    const ids = new Set(lista.map((x) => x.id));
+    pend.forEach((p) => {
+      if (p?.id != null && !ids.has(p.id)) lista.push(p);
+    });
+  } catch {
+    // ignora
+  }
+
+  return { lista, pendentesApi };
 }
 
 export default function DashboardScreen() {
@@ -66,7 +152,8 @@ export default function DashboardScreen() {
     pendentesMov: 0,
     pendentesManut: 0,
     concluidasMov: 0,
-    concluidasManut: 0,
+    aprovadasManut: 0,
+    reprovadasManut: 0,
   });
   const [ultimasMov, setUltimasMov] = useState([]);
   const [ultimasManut, setUltimasManut] = useState([]);
@@ -82,33 +169,16 @@ export default function DashboardScreen() {
   const carregar = useCallback(async () => {
     setLoading(true);
     try {
-      const [resMat, resPendMov, resMov] = await Promise.all([
+      const [resMat, resPendMov, resMov, manutPack] = await Promise.all([
         api.get("/material").catch(() => ({ data: [] })),
         api.get("/movimentacao/pendentes").catch(() => ({ data: [] })),
         api.get("/movimentacao").catch(() => ({ data: [] })),
+        carregarManutencoes(),
       ]);
 
-      // Manutenções: tenta lista geral e pendentes
-      let listaManut = [];
-      let pendentesManutApi = null;
-      try {
-        const resManutAll = await api.get("/manutencao");
-        listaManut = Array.isArray(resManutAll.data)
-          ? resManutAll.data
-          : resManutAll.data?.content || [];
-      } catch {
-        listaManut = [];
-      }
-      try {
-        const resManutPend = await api.get("/manutencao/pendentes");
-        if (Array.isArray(resManutPend.data)) {
-          pendentesManutApi = resManutPend.data;
-        }
-      } catch {
-        // ignora
-      }
+      const { lista: listaManut, pendentesApi: pendentesManutApi } = manutPack;
 
-      const materiais = resMat.data || [];
+      const materiais = extrairLista(resMat.data);
       let totalPatrimonios = 0;
       let disponiveis = 0;
       let emUso = 0;
@@ -125,10 +195,7 @@ export default function DashboardScreen() {
         });
       });
 
-      // --- Movimentações ---
-      const todasMov = Array.isArray(resMov.data)
-        ? resMov.data
-        : resMov.data?.content || [];
+      const todasMov = extrairLista(resMov.data);
 
       let pendentesMov = 0;
       const pendRaw = resPendMov.data;
@@ -142,37 +209,36 @@ export default function DashboardScreen() {
         ).length;
       } else {
         pendentesMov = todasMov.filter((m) =>
-          STATUS_MOV_PENDENTE.has(normalizarStatus(m.status))
+          STATUS_MOV_PENDENTE.has(obterStatus(m))
         ).length;
       }
 
       const concluidasMov = todasMov.filter((m) =>
-        STATUS_MOV_CONCLUIDA.has(normalizarStatus(m.status))
+        STATUS_MOV_CONCLUIDA.has(obterStatus(m))
       ).length;
 
-      // --- Manutenções ---
       let pendentesManut =
         pendentesManutApi != null
           ? pendentesManutApi.length
           : listaManut.filter((m) =>
-              STATUS_MANUT_PENDENTE.has(normalizarStatus(m.status))
+              STATUS_MANUT_PENDENTE.has(obterStatus(m))
             ).length;
 
-      // Se pendentes veio no objeto de movimentacao/pendentes
       if (
         pendRaw &&
         typeof pendRaw === "object" &&
         !Array.isArray(pendRaw) &&
         Array.isArray(pendRaw.manutencoes)
       ) {
-        pendentesManut = Math.max(
-          pendentesManut,
-          pendRaw.manutencoes.length
-        );
+        pendentesManut = Math.max(pendentesManut, pendRaw.manutencoes.length);
       }
 
-      const concluidasManut = listaManut.filter((m) =>
-        STATUS_MANUT_CONCLUIDA.has(normalizarStatus(m.status))
+      const aprovadasManut = listaManut.filter((m) =>
+        STATUS_MANUT_APROVADA.has(obterStatus(m))
+      ).length;
+
+      const reprovadasManut = listaManut.filter((m) =>
+        STATUS_MANUT_REPROVADA.has(obterStatus(m))
       ).length;
 
       const movs = todasMov
@@ -184,14 +250,27 @@ export default function DashboardScreen() {
         )
         .slice(0, 5);
 
+      // prioriza histórico (aprovada/reprovada) na lista recente
       const manuts = listaManut
         .slice()
-        .sort(
-          (a, b) =>
-            new Date(b.dataSolicitacao || b.createdAt || 0) -
-            new Date(a.dataSolicitacao || a.createdAt || 0)
-        )
-        .slice(0, 5);
+        .sort((a, b) => {
+          const da = new Date(
+            a.dataAtualizacao ||
+              a.dataAprovacao ||
+              a.dataSolicitacao ||
+              a.createdAt ||
+              0
+          );
+          const db = new Date(
+            b.dataAtualizacao ||
+              b.dataAprovacao ||
+              b.dataSolicitacao ||
+              b.createdAt ||
+              0
+          );
+          return db - da;
+        })
+        .slice(0, 8);
 
       setStats({
         totalMateriais: materiais.length,
@@ -202,7 +281,8 @@ export default function DashboardScreen() {
         pendentesMov,
         pendentesManut,
         concluidasMov,
-        concluidasManut,
+        aprovadasManut,
+        reprovadasManut,
       });
       setUltimasMov(movs);
       setUltimasManut(manuts);
@@ -227,19 +307,35 @@ export default function DashboardScreen() {
     });
   };
 
-  const badgeStatus = (status) => {
-    const st = normalizarStatus(status);
-    if (STATUS_MOV_CONCLUIDA.has(st) || STATUS_MANUT_CONCLUIDA.has(st)) {
-      return { label: status || "Concluída", bg: "#ecfdf5", cor: "#059669" };
+  const badgeStatus = (itemOrStatus) => {
+    const st =
+      typeof itemOrStatus === "object"
+        ? obterStatus(itemOrStatus)
+        : normalizarStatus(itemOrStatus);
+
+    if (STATUS_MOV_CONCLUIDA.has(st) || STATUS_MANUT_APROVADA.has(st)) {
+      return {
+        label: st || "Aprovada",
+        bg: "#ecfdf5",
+        cor: "#059669",
+      };
+    }
+    if (STATUS_MANUT_REPROVADA.has(st)) {
+      return {
+        label: st || "Reprovada",
+        bg: "#fef2f2",
+        cor: "#dc2626",
+      };
     }
     if (STATUS_MOV_PENDENTE.has(st) || STATUS_MANUT_PENDENTE.has(st)) {
-      return { label: status || "Pendente", bg: "#fffbeb", cor: "#d97706" };
-    }
-    if (st === "REPROVADA" || st === "REPROVADO") {
-      return { label: status || "Reprovada", bg: "#fef2f2", cor: "#dc2626" };
+      return {
+        label: st || "Pendente",
+        bg: "#fffbeb",
+        cor: "#d97706",
+      };
     }
     return {
-      label: status || "—",
+      label: st || "—",
       bg: "#f1f5f9",
       cor: "#64748b",
     };
@@ -335,9 +431,9 @@ export default function DashboardScreen() {
               })}
             </div>
 
-            {/* Concluídas */}
+            {/* Transferências + Manutenções (histórico) */}
             <div style={styles.secao}>
-              <h3 style={styles.secaoTitulo}>Concluídas</h3>
+              <h3 style={styles.secaoTitulo}>Histórico processado</h3>
               <div style={styles.gridConcluidas}>
                 <div style={styles.cardConcluida}>
                   <div style={styles.concluidaIcon}>
@@ -363,14 +459,41 @@ export default function DashboardScreen() {
                   </div>
                   <div>
                     <div style={styles.concluidaValor}>
-                      {stats.concluidasManut}
+                      {stats.aprovadasManut}
                     </div>
                     <div style={styles.concluidaLabel}>
-                      Manutenções concluídas
+                      Manutenções aprovadas
+                    </div>
+                  </div>
+                </div>
+                <div style={styles.cardConcluida}>
+                  <div
+                    style={{
+                      ...styles.concluidaIcon,
+                      backgroundColor: "#fef2f2",
+                    }}
+                  >
+                    <IoCloseCircleOutline size={20} color="#dc2626" />
+                  </div>
+                  <div>
+                    <div style={styles.concluidaValor}>
+                      {stats.reprovadasManut}
+                    </div>
+                    <div style={styles.concluidaLabel}>
+                      Manutenções reprovadas
                     </div>
                   </div>
                 </div>
               </div>
+              {stats.aprovadasManut === 0 &&
+                stats.reprovadasManut === 0 &&
+                stats.pendentesManut >= 0 && (
+                  <p style={styles.hintApi}>
+                    Se aprovou/reprovou manutenções e os números ficam em 0, o
+                    back pode não expor a lista completa em GET /manutencao —
+                    confira o path e o campo de status com o backend.
+                  </p>
+                )}
             </div>
 
             {/* Pendências */}
@@ -443,7 +566,7 @@ export default function DashboardScreen() {
                 <p style={styles.vazio}>Nenhuma movimentação recente.</p>
               ) : (
                 ultimasMov.map((item) => {
-                  const b = badgeStatus(item.status);
+                  const b = badgeStatus(item);
                   return (
                     <div key={item.id} style={styles.movCard}>
                       <div style={styles.movTop}>
@@ -472,8 +595,10 @@ export default function DashboardScreen() {
                             item.dataMovimentacao || item.createdAt
                           )}
                         </span>
-                        {item.usuario?.nome && (
-                          <span>Por: {item.usuario.nome}</span>
+                        {(item.usuario?.nome || item.solicitante?.nome) && (
+                          <span>
+                            Por: {item.usuario?.nome || item.solicitante?.nome}
+                          </span>
                         )}
                       </div>
                     </div>
@@ -482,14 +607,14 @@ export default function DashboardScreen() {
               )}
             </div>
 
-            {/* Últimas manutenções */}
+            {/* Últimas manutenções (pendente + aprovada + reprovada) */}
             <div style={styles.secao}>
               <h3 style={styles.secaoTitulo}>Últimas manutenções</h3>
               {ultimasManut.length === 0 ? (
                 <p style={styles.vazio}>Nenhuma manutenção recente.</p>
               ) : (
                 ultimasManut.map((item) => {
-                  const b = badgeStatus(item.status);
+                  const b = badgeStatus(item);
                   return (
                     <div key={item.id} style={styles.movCard}>
                       <div style={styles.movTop}>
@@ -517,7 +642,10 @@ export default function DashboardScreen() {
                       <div style={styles.movMeta}>
                         <span>
                           {formatarData(
-                            item.dataSolicitacao || item.createdAt
+                            item.dataAtualizacao ||
+                              item.dataAprovacao ||
+                              item.dataSolicitacao ||
+                              item.createdAt
                           )}
                         </span>
                         {item.solicitante?.nome && (
@@ -681,6 +809,12 @@ const styles = {
     color: "#64748b",
     fontWeight: 600,
     marginTop: 2,
+  },
+  hintApi: {
+    margin: "10px 0 0 0",
+    fontSize: 11,
+    color: "#94a3b8",
+    lineHeight: 1.4,
   },
   alertaCard: {
     width: "100%",
