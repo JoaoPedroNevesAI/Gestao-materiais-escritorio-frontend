@@ -1,7 +1,6 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  IoCube,
   IoMailOutline,
   IoLockClosedOutline,
   IoEyeOutline,
@@ -98,7 +97,11 @@ export default function LoginScreen() {
         <div style={styles.header}>
           <div style={styles.iconCircleOuter}>
             <div style={styles.iconCircle}>
-              <IoCube size={36} color={IFPE.accent} />
+              <img
+                src="/IFPE.png"
+                alt="IFPE"
+                style={styles.logoImg}
+              />
             </div>
           </div>
           <h1 style={styles.appNome}>Gestão de Bens</h1>
@@ -255,11 +258,17 @@ const styles = {
     width: 58,
     height: 58,
     borderRadius: 29,
-    backgroundColor: "#166534",
+    backgroundColor: "#ffffff",
     display: "flex",
     justifyContent: "center",
     alignItems: "center",
     border: "1px solid rgba(255, 255, 255, 0.12)",
+    boxShadow: "0 2px 8px rgba(0,0,0,0.12)",
+  },
+  logoImg: {
+    width: 36,
+    height: 36,
+    objectFit: "contain",
   },
   appNome: {
     fontSize: 24,

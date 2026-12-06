@@ -19,57 +19,23 @@ const IFPE = {
   primary: "#15803d",
   primaryLight: "#f0fdf4",
   primaryBorder: "#bbf7d0",
-  primaryText: "#14532d",
 };
 
-const STATUS_MOV_CONCLUIDA = new Set([
-  "APROVADA",
-  "APROVADO",
-  "CONCLUIDA",
-  "CONCLUIDO",
-  "FINALIZADA",
-  "FINALIZADO",
-]);
-const STATUS_MOV_PENDENTE = new Set([
-  "PENDENTE",
-  "AGUARDANDO",
-  "SOLICITADA",
-  "SOLICITADO",
-]);
-const STATUS_MANUT_APROVADA = new Set([
-  "CONCLUIDA",
-  "CONCLUIDO",
-  "APROVADA",
-  "APROVADO",
-  "FINALIZADA",
-  "FINALIZADO",
-  "RESOLVIDA",
-  "RESOLVIDO",
-  "FECHADA",
-  "FECHADO",
-]);
-const STATUS_MANUT_REPROVADA = new Set([
-  "REPROVADA",
-  "REPROVADO",
-  "NEGADA",
-  "NEGADO",
-  "CANCELADA",
-  "CANCELADO",
-  "RECUSADA",
-  "RECUSADO",
-]);
-const STATUS_MANUT_PENDENTE = new Set([
-  "PENDENTE",
-  "AGUARDANDO",
-  "SOLICITADA",
-  "SOLICITADO",
-  "EM_ANDAMENTO",
-  "ABERTA",
-  "ABERTO",
-]);
+const STATUS_MOVIMENTACAO = {
+  pendente: "PENDENTE",
+  aprovada: "APROVADA",
+  reprovada: "REPROVADA",
+};
 
-function normalizarStatus(s) {
-  return String(s || "")
+const STATUS_MANUTENCAO = {
+  pendente: "PENDENTE",
+  aprovada: "APROVADA",
+  reprovada: "REPROVADA",
+  concluida: "CONCLUIDA",
+};
+
+function normalizarStatus(status) {
+  return String(status || "")
     .trim()
     .toUpperCase()
     .normalize("NFD")
@@ -77,72 +43,93 @@ function normalizarStatus(s) {
     .replace(/\s+/g, "_");
 }
 
-/** Aceita status em vários campos que o back costuma usar */
 function obterStatus(item) {
-  if (!item || typeof item !== "object") return "";
-  return normalizarStatus(
-    item.status ??
-      item.situacao ??
-      item.estado ??
-      item.statusManutencao ??
-      item.statusSolicitacao ??
-      item.situacaoManutencao ??
-      ""
-  );
+  return normalizarStatus(item?.status);
 }
 
 function extrairLista(data) {
-  if (!data) return [];
   if (Array.isArray(data)) return data;
-  if (Array.isArray(data.content)) return data.content;
-  if (Array.isArray(data.data)) return data.data;
-  if (Array.isArray(data.manutencoes)) return data.manutencoes;
-  if (Array.isArray(data.items)) return data.items;
+  if (!data || typeof data !== "object") return [];
+
+  const campos = ["content", "data", "items", "manutencoes", "movimentacoes"];
+  for (const campo of campos) {
+    if (Array.isArray(data[campo])) return data[campo];
+  }
+
   return [];
 }
 
-async function carregarManutencoes() {
-  const candidatos = [
-    "/manutencao",
-    "/manutencao/todas",
-    "/manutencao/historico",
-    "/manutencoes",
+function timestamp(data) {
+  if (!data) return 0;
+  const valor = new Date(data).getTime();
+  return Number.isFinite(valor) ? valor : 0;
+}
+
+function ordenarPorData(lista, obterData) {
+  return [...lista].sort((a, b) => timestamp(obterData(b)) - timestamp(obterData(a)));
+}
+
+/**
+ * O backend disponibiliza o histórico por patrimônio.
+ * Consulta em lotes para não disparar todas as requisições de uma vez.
+ */
+async function carregarManutencoes(patrimonios) {
+  const respostaPendentes = await api.get("/manutencao/pendentes");
+  const pendentes = extrairLista(respostaPendentes.data);
+
+  const idsPatrimonios = [
+    ...new Set(
+      patrimonios
+        .map((patrimonio) => patrimonio?.id)
+        .filter((id) => id !== null && id !== undefined)
+    ),
   ];
-  let lista = [];
-  let pendentesApi = null;
 
-  for (const path of candidatos) {
-    try {
-      const res = await api.get(path);
-      const arr = extrairLista(res.data);
-      if (arr.length > lista.length) lista = arr;
-      // se veio algo, já serve; continua só se lista vazia
-      if (lista.length > 0 && path === "/manutencao") break;
-    } catch {
-      // tenta próximo
-    }
-  }
+  const historicoPorId = new Map();
+  const falhas = [];
+  const tamanhoLote = 8;
 
-  try {
-    const resPend = await api.get("/manutencao/pendentes");
-    const pend = extrairLista(resPend.data);
-    pendentesApi = pend;
-    // une pendentes que não estejam na lista geral
-    const ids = new Set(lista.map((x) => x.id));
-    pend.forEach((p) => {
-      if (p?.id != null && !ids.has(p.id)) lista.push(p);
+  for (let inicio = 0; inicio < idsPatrimonios.length; inicio += tamanhoLote) {
+    const lote = idsPatrimonios.slice(inicio, inicio + tamanhoLote);
+    const resultados = await Promise.allSettled(
+      lote.map((id) => api.get(`/manutencao/patrimonio/${id}`))
+    );
+
+    resultados.forEach((resultado, indice) => {
+      if (resultado.status === "rejected") {
+        falhas.push(lote[indice]);
+        return;
+      }
+
+      extrairLista(resultado.value.data).forEach((manutencao) => {
+        if (manutencao?.id !== null && manutencao?.id !== undefined) {
+          historicoPorId.set(manutencao.id, manutencao);
+        }
+      });
     });
-  } catch {
-    // ignora
   }
 
-  return { lista, pendentesApi };
+  // Garante pendentes mesmo se algum histórico individual falhar
+  pendentes.forEach((manutencao) => {
+    if (manutencao?.id !== null && manutencao?.id !== undefined) {
+      historicoPorId.set(manutencao.id, manutencao);
+    }
+  });
+
+  return {
+    lista: [...historicoPorId.values()],
+    pendentes,
+    historicoCompleto: falhas.length === 0,
+    patrimoniosComFalha: falhas,
+  };
 }
 
 export default function DashboardScreen() {
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
+  const [erroCarregamento, setErroCarregamento] = useState("");
+  const [historicoManutencaoCompleto, setHistoricoManutencaoCompleto] = useState(true);
   const [stats, setStats] = useState({
     totalMateriais: 0,
     totalPatrimonios: 0,
@@ -153,6 +140,7 @@ export default function DashboardScreen() {
     pendentesManut: 0,
     concluidasMov: 0,
     aprovadasManut: 0,
+    concluidasManut: 0,
     reprovadasManut: 0,
   });
   const [ultimasMov, setUltimasMov] = useState([]);
@@ -163,131 +151,105 @@ export default function DashboardScreen() {
     mensagem: "",
   });
 
-  const mostrarToast = (mensagem, tipo = "erro") =>
-    setToast({ visivel: true, tipo, mensagem });
-
   const carregar = useCallback(async () => {
     setLoading(true);
+    setErroCarregamento("");
+
     try {
-      const [resMat, resPendMov, resMov, manutPack] = await Promise.all([
-        api.get("/material").catch(() => ({ data: [] })),
-        api.get("/movimentacao/pendentes").catch(() => ({ data: [] })),
-        api.get("/movimentacao").catch(() => ({ data: [] })),
-        carregarManutencoes(),
-      ]);
+      const [resMateriais, resPatrimonios, resPendentesMov, resMovimentacoes] =
+        await Promise.all([
+          api.get("/material"),
+          api.get("/patrimonio"),
+          api.get("/movimentacao/pendentes"),
+          api.get("/movimentacao"),
+        ]);
 
-      const { lista: listaManut, pendentesApi: pendentesManutApi } = manutPack;
+      const materiais = extrairLista(resMateriais.data);
+      const todosPatrimonios = extrairLista(resPatrimonios.data);
+      const patrimoniosAtivos = todosPatrimonios.filter((patrimonio) => {
+        const habilitado = patrimonio?.habilitado !== false;
+        const naoBaixado = normalizarStatus(patrimonio?.status) !== "BAIXADO";
+        return habilitado && naoBaixado;
+      });
+      const movimentacoesPendentes = extrairLista(resPendentesMov.data);
+      const todasMovimentacoes = extrairLista(resMovimentacoes.data);
 
-      const materiais = extrairLista(resMat.data);
-      let totalPatrimonios = 0;
+      const manutencoes = await carregarManutencoes(todosPatrimonios);
+      const listaManutencoes = manutencoes.lista;
+
       let disponiveis = 0;
       let emUso = 0;
       let emManutencao = 0;
 
-      materiais.forEach((m) => {
-        const pats = m.patrimonios || [];
-        totalPatrimonios += pats.length || Number(m.quantidade) || 0;
-        pats.forEach((p) => {
-          const st = normalizarStatus(p.status);
-          if (st === "DISPONIVEL") disponiveis++;
-          else if (st === "EM_USO") emUso++;
-          else if (st === "EM_MANUTENCAO") emManutencao++;
-        });
+      patrimoniosAtivos.forEach((patrimonio) => {
+        const status = normalizarStatus(patrimonio.status);
+        if (status === "DISPONIVEL") disponiveis += 1;
+        else if (status === "EM_USO") emUso += 1;
+        else if (status === "EM_MANUTENCAO") emManutencao += 1;
       });
 
-      const todasMov = extrairLista(resMov.data);
-
-      let pendentesMov = 0;
-      const pendRaw = resPendMov.data;
-      if (Array.isArray(pendRaw)) {
-        pendentesMov = pendRaw.length;
-      } else if (pendRaw && typeof pendRaw === "object") {
-        pendentesMov = (
-          pendRaw.transferencias ||
-          pendRaw.movimentacoes ||
-          []
-        ).length;
-      } else {
-        pendentesMov = todasMov.filter((m) =>
-          STATUS_MOV_PENDENTE.has(obterStatus(m))
-        ).length;
-      }
-
-      const concluidasMov = todasMov.filter((m) =>
-        STATUS_MOV_CONCLUIDA.has(obterStatus(m))
+      const concluidasMov = todasMovimentacoes.filter(
+        (movimentacao) => obterStatus(movimentacao) === STATUS_MOVIMENTACAO.aprovada
       ).length;
 
-      let pendentesManut =
-        pendentesManutApi != null
-          ? pendentesManutApi.length
-          : listaManut.filter((m) =>
-              STATUS_MANUT_PENDENTE.has(obterStatus(m))
-            ).length;
-
-      if (
-        pendRaw &&
-        typeof pendRaw === "object" &&
-        !Array.isArray(pendRaw) &&
-        Array.isArray(pendRaw.manutencoes)
-      ) {
-        pendentesManut = Math.max(pendentesManut, pendRaw.manutencoes.length);
-      }
-
-      const aprovadasManut = listaManut.filter((m) =>
-        STATUS_MANUT_APROVADA.has(obterStatus(m))
+      const aprovadasManut = listaManutencoes.filter(
+        (manutencao) => obterStatus(manutencao) === STATUS_MANUTENCAO.aprovada
+      ).length;
+      const concluidasManut = listaManutencoes.filter(
+        (manutencao) => obterStatus(manutencao) === STATUS_MANUTENCAO.concluida
+      ).length;
+      const reprovadasManut = listaManutencoes.filter(
+        (manutencao) => obterStatus(manutencao) === STATUS_MANUTENCAO.reprovada
       ).length;
 
-      const reprovadasManut = listaManut.filter((m) =>
-        STATUS_MANUT_REPROVADA.has(obterStatus(m))
-      ).length;
+      const movimentacoesRecentes = ordenarPorData(
+        todasMovimentacoes,
+        (movimentacao) =>
+          movimentacao.dataMovimentacao ||
+          movimentacao.dataResposta ||
+          movimentacao.dataSolicitacao
+      ).slice(0, 5);
 
-      const movs = todasMov
-        .slice()
-        .sort(
-          (a, b) =>
-            new Date(b.dataMovimentacao || b.createdAt || 0) -
-            new Date(a.dataMovimentacao || a.createdAt || 0)
-        )
-        .slice(0, 5);
-
-      // prioriza histórico (aprovada/reprovada) na lista recente
-      const manuts = listaManut
-        .slice()
-        .sort((a, b) => {
-          const da = new Date(
-            a.dataAtualizacao ||
-              a.dataAprovacao ||
-              a.dataSolicitacao ||
-              a.createdAt ||
-              0
-          );
-          const db = new Date(
-            b.dataAtualizacao ||
-              b.dataAprovacao ||
-              b.dataSolicitacao ||
-              b.createdAt ||
-              0
-          );
-          return db - da;
-        })
-        .slice(0, 8);
+      const manutencoesRecentes = ordenarPorData(
+        listaManutencoes,
+        (manutencao) => manutencao.dataSolicitacao
+      ).slice(0, 8);
 
       setStats({
         totalMateriais: materiais.length,
-        totalPatrimonios,
+        totalPatrimonios: patrimoniosAtivos.length,
         disponiveis,
         emUso,
         emManutencao,
-        pendentesMov,
-        pendentesManut,
+        pendentesMov: movimentacoesPendentes.length,
+        pendentesManut: manutencoes.pendentes.length,
         concluidasMov,
         aprovadasManut,
+        concluidasManut,
         reprovadasManut,
       });
-      setUltimasMov(movs);
-      setUltimasManut(manuts);
-    } catch {
-      mostrarToast("Não foi possível carregar o dashboard.", "erro");
+      setUltimasMov(movimentacoesRecentes);
+      setUltimasManut(manutencoesRecentes);
+      setHistoricoManutencaoCompleto(manutencoes.historicoCompleto);
+
+      if (!manutencoes.historicoCompleto) {
+        setToast({
+          visivel: true,
+          tipo: "info",
+          mensagem:
+            "Parte do histórico de manutenção não pôde ser consultada. Os totais históricos foram ocultados para evitar números incompletos.",
+        });
+      }
+    } catch (erro) {
+      console.error("Erro ao carregar dashboard:", erro);
+      setErroCarregamento(
+        "Não foi possível carregar os dados do painel. Verifique a conexão com a API e tente novamente."
+      );
+      setToast({
+        visivel: true,
+        tipo: "erro",
+        mensagem: "Falha ao carregar o dashboard.",
+      });
     } finally {
       setLoading(false);
     }
@@ -299,7 +261,10 @@ export default function DashboardScreen() {
 
   const formatarData = (dataString) => {
     if (!dataString) return "—";
-    return new Date(dataString).toLocaleDateString("pt-BR", {
+    const data = new Date(dataString);
+    if (Number.isNaN(data.getTime())) return "—";
+
+    return data.toLocaleString("pt-BR", {
       day: "2-digit",
       month: "2-digit",
       hour: "2-digit",
@@ -307,38 +272,37 @@ export default function DashboardScreen() {
     });
   };
 
-  const badgeStatus = (itemOrStatus) => {
-    const st =
-      typeof itemOrStatus === "object"
-        ? obterStatus(itemOrStatus)
-        : normalizarStatus(itemOrStatus);
+  const obterBadgeMovimentacao = (item) => {
+    const status = obterStatus(item);
 
-    if (STATUS_MOV_CONCLUIDA.has(st) || STATUS_MANUT_APROVADA.has(st)) {
-      return {
-        label: st || "Aprovada",
-        bg: "#ecfdf5",
-        cor: "#059669",
-      };
+    if (status === STATUS_MOVIMENTACAO.aprovada) {
+      return { label: "Concluída", bg: "#ecfdf5", cor: "#059669" };
     }
-    if (STATUS_MANUT_REPROVADA.has(st)) {
-      return {
-        label: st || "Reprovada",
-        bg: "#fef2f2",
-        cor: "#dc2626",
-      };
+    if (status === STATUS_MOVIMENTACAO.reprovada) {
+      return { label: "Reprovada", bg: "#fef2f2", cor: "#dc2626" };
     }
-    if (STATUS_MOV_PENDENTE.has(st) || STATUS_MANUT_PENDENTE.has(st)) {
-      return {
-        label: st || "Pendente",
-        bg: "#fffbeb",
-        cor: "#d97706",
-      };
+    if (status === STATUS_MOVIMENTACAO.pendente) {
+      return { label: "Pendente", bg: "#fffbeb", cor: "#d97706" };
     }
-    return {
-      label: st || "—",
-      bg: "#f1f5f9",
-      cor: "#64748b",
-    };
+    return { label: status || "—", bg: "#f1f5f9", cor: "#64748b" };
+  };
+
+  const obterBadgeManutencao = (item) => {
+    const status = obterStatus(item);
+
+    if (status === STATUS_MANUTENCAO.concluida) {
+      return { label: "Concluída", bg: "#ecfdf5", cor: "#059669" };
+    }
+    if (status === STATUS_MANUTENCAO.aprovada) {
+      return { label: "Aprovada", bg: "#eff6ff", cor: "#2563eb" };
+    }
+    if (status === STATUS_MANUTENCAO.reprovada) {
+      return { label: "Reprovada", bg: "#fef2f2", cor: "#dc2626" };
+    }
+    if (status === STATUS_MANUTENCAO.pendente) {
+      return { label: "Pendente", bg: "#fffbeb", cor: "#d97706" };
+    }
+    return { label: status || "—", bg: "#f1f5f9", cor: "#64748b" };
   };
 
   const cards = [
@@ -382,7 +346,7 @@ export default function DashboardScreen() {
         visivel={toast.visivel}
         tipo={toast.tipo}
         mensagem={toast.mensagem}
-        onClose={() => setToast((t) => ({ ...t, visivel: false }))}
+        onClose={() => setToast((atual) => ({ ...atual, visivel: false }))}
       />
 
       <div style={styles.container}>
@@ -390,7 +354,7 @@ export default function DashboardScreen() {
           <div>
             <h2 style={styles.titulo}>Painel gerencial</h2>
             <p style={styles.subtitulo}>
-              Inventário, pendências e histórico concluído
+              Inventário, pendências e histórico de operações
             </p>
           </div>
           <button
@@ -399,6 +363,7 @@ export default function DashboardScreen() {
             onClick={carregar}
             disabled={loading}
             title="Atualizar"
+            aria-label="Atualizar dashboard"
           >
             <IoRefreshOutline size={20} color={IFPE.primary} />
           </button>
@@ -409,29 +374,35 @@ export default function DashboardScreen() {
             <div style={styles.spinner} />
             <span style={styles.loadingText}>Carregando indicadores...</span>
           </div>
+        ) : erroCarregamento ? (
+          <div style={styles.erroBox}>
+            <p>{erroCarregamento}</p>
+            <button type="button" style={styles.tentarNovamente} onClick={carregar}>
+              Tentar novamente
+            </button>
+          </div>
         ) : (
           <>
             <div style={styles.grid}>
-              {cards.map((c) => {
-                const Icon = c.icon;
+              {cards.map((card) => {
+                const Icon = card.icon;
                 return (
                   <button
-                    key={c.label}
+                    key={card.label}
                     type="button"
-                    style={{ ...styles.card, backgroundColor: c.bg }}
-                    onClick={c.onClick}
+                    style={{ ...styles.card, backgroundColor: card.bg }}
+                    onClick={card.onClick}
                   >
-                    <Icon size={22} color={c.color} />
-                    <span style={{ ...styles.cardValue, color: c.color }}>
-                      {c.value}
+                    <Icon size={22} color={card.color} />
+                    <span style={{ ...styles.cardValue, color: card.color }}>
+                      {card.value}
                     </span>
-                    <span style={styles.cardLabel}>{c.label}</span>
+                    <span style={styles.cardLabel}>{card.label}</span>
                   </button>
                 );
               })}
             </div>
 
-            {/* Transferências + Manutenções (histórico) */}
             <div style={styles.secao}>
               <h3 style={styles.secaoTitulo}>Histórico processado</h3>
               <div style={styles.gridConcluidas}>
@@ -440,63 +411,57 @@ export default function DashboardScreen() {
                     <IoCheckmarkDoneOutline size={20} color={IFPE.primary} />
                   </div>
                   <div>
-                    <div style={styles.concluidaValor}>
-                      {stats.concluidasMov}
-                    </div>
-                    <div style={styles.concluidaLabel}>
-                      Transferências concluídas
-                    </div>
+                    <div style={styles.concluidaValor}>{stats.concluidasMov}</div>
+                    <div style={styles.concluidaLabel}>Transferências concluídas</div>
                   </div>
                 </div>
+
                 <div style={styles.cardConcluida}>
-                  <div
-                    style={{
-                      ...styles.concluidaIcon,
-                      backgroundColor: "#ecfdf5",
-                    }}
-                  >
-                    <IoConstructOutline size={20} color="#059669" />
+                  <div style={{ ...styles.concluidaIcon, backgroundColor: "#eff6ff" }}>
+                    <IoConstructOutline size={20} color="#2563eb" />
                   </div>
                   <div>
                     <div style={styles.concluidaValor}>
-                      {stats.aprovadasManut}
+                      {historicoManutencaoCompleto ? stats.aprovadasManut : "—"}
                     </div>
-                    <div style={styles.concluidaLabel}>
-                      Manutenções aprovadas
-                    </div>
+                    <div style={styles.concluidaLabel}>Manutenções aprovadas</div>
                   </div>
                 </div>
+
                 <div style={styles.cardConcluida}>
-                  <div
-                    style={{
-                      ...styles.concluidaIcon,
-                      backgroundColor: "#fef2f2",
-                    }}
-                  >
+                  <div style={{ ...styles.concluidaIcon, backgroundColor: "#ecfdf5" }}>
+                    <IoCheckmarkCircleOutline size={20} color="#059669" />
+                  </div>
+                  <div>
+                    <div style={styles.concluidaValor}>
+                      {historicoManutencaoCompleto ? stats.concluidasManut : "—"}
+                    </div>
+                    <div style={styles.concluidaLabel}>Manutenções concluídas</div>
+                  </div>
+                </div>
+
+                <div style={styles.cardConcluida}>
+                  <div style={{ ...styles.concluidaIcon, backgroundColor: "#fef2f2" }}>
                     <IoCloseCircleOutline size={20} color="#dc2626" />
                   </div>
                   <div>
                     <div style={styles.concluidaValor}>
-                      {stats.reprovadasManut}
+                      {historicoManutencaoCompleto ? stats.reprovadasManut : "—"}
                     </div>
-                    <div style={styles.concluidaLabel}>
-                      Manutenções reprovadas
-                    </div>
+                    <div style={styles.concluidaLabel}>Manutenções reprovadas</div>
                   </div>
                 </div>
               </div>
-              {stats.aprovadasManut === 0 &&
-                stats.reprovadasManut === 0 &&
-                stats.pendentesManut >= 0 && (
-                  <p style={styles.hintApi}>
-                    Se aprovou/reprovou manutenções e os números ficam em 0, o
-                    back pode não expor a lista completa em GET /manutencao —
-                    confira o path e o campo de status com o backend.
-                  </p>
-                )}
+
+              {!historicoManutencaoCompleto && (
+                <p style={styles.hintApi}>
+                  Não foi possível consultar o histórico de todos os patrimônios.
+                  Os totais históricos de manutenção foram ocultados para não
+                  apresentar números incompletos.
+                </p>
+              )}
             </div>
 
-            {/* Pendências */}
             <div style={styles.secao}>
               <h3 style={styles.secaoTitulo}>Pendências</h3>
               <button
@@ -509,9 +474,7 @@ export default function DashboardScreen() {
                     <IoTimeOutline size={20} color="#d97706" />
                   </div>
                   <div>
-                    <div style={styles.alertaTitulo}>
-                      Transferências aguardando
-                    </div>
+                    <div style={styles.alertaTitulo}>Transferências aguardando</div>
                     <div style={styles.alertaSub}>
                       {stats.pendentesMov} solicitação(ões)
                     </div>
@@ -526,18 +489,11 @@ export default function DashboardScreen() {
                 onClick={() => navigate("/solicitacoes")}
               >
                 <div style={styles.alertaLeft}>
-                  <div
-                    style={{
-                      ...styles.alertaIcon,
-                      backgroundColor: "#fff7ed",
-                    }}
-                  >
+                  <div style={{ ...styles.alertaIcon, backgroundColor: "#fff7ed" }}>
                     <IoAlertCircleOutline size={20} color="#ea580c" />
                   </div>
                   <div>
-                    <div style={styles.alertaTitulo}>
-                      Manutenções aguardando
-                    </div>
+                    <div style={styles.alertaTitulo}>Manutenções aguardando</div>
                     <div style={styles.alertaSub}>
                       {stats.pendentesManut} solicitação(ões)
                     </div>
@@ -547,7 +503,6 @@ export default function DashboardScreen() {
               </button>
             </div>
 
-            {/* Últimas movimentações */}
             <div style={styles.secao}>
               <div style={styles.secaoHeader}>
                 <h3 style={{ ...styles.secaoTitulo, marginBottom: 0 }}>
@@ -566,39 +521,36 @@ export default function DashboardScreen() {
                 <p style={styles.vazio}>Nenhuma movimentação recente.</p>
               ) : (
                 ultimasMov.map((item) => {
-                  const b = badgeStatus(item);
+                  const badge = obterBadgeMovimentacao(item);
                   return (
                     <div key={item.id} style={styles.movCard}>
                       <div style={styles.movTop}>
                         <span style={styles.movCodigo}>
-                          {item.patrimonio?.codigoPatrimonio ||
-                            item.material?.nome ||
-                            "Movimentação"}
+                          {item.patrimonio?.codigoPatrimonio || `Movimentação #${item.id}`}
                         </span>
                         <span
                           style={{
                             ...styles.statusPill,
-                            backgroundColor: b.bg,
-                            color: b.cor,
+                            backgroundColor: badge.bg,
+                            color: badge.cor,
                           }}
                         >
-                          {b.label}
+                          {badge.label}
                         </span>
                       </div>
                       <div style={styles.movRota}>
-                        {item.localOrigem?.nome || "—"} →{" "}
-                        {item.localDestino?.nome || "—"}
+                        {item.localOrigem?.nome || "—"} → {item.localDestino?.nome || "—"}
                       </div>
                       <div style={styles.movMeta}>
                         <span>
                           {formatarData(
-                            item.dataMovimentacao || item.createdAt
+                            item.dataMovimentacao ||
+                              item.dataResposta ||
+                              item.dataSolicitacao
                           )}
                         </span>
-                        {(item.usuario?.nome || item.solicitante?.nome) && (
-                          <span>
-                            Por: {item.usuario?.nome || item.solicitante?.nome}
-                          </span>
+                        {item.solicitante?.nome && (
+                          <span>Solicitante: {item.solicitante.nome}</span>
                         )}
                       </div>
                     </div>
@@ -607,49 +559,40 @@ export default function DashboardScreen() {
               )}
             </div>
 
-            {/* Últimas manutenções (pendente + aprovada + reprovada) */}
             <div style={styles.secao}>
               <h3 style={styles.secaoTitulo}>Últimas manutenções</h3>
               {ultimasManut.length === 0 ? (
                 <p style={styles.vazio}>Nenhuma manutenção recente.</p>
               ) : (
                 ultimasManut.map((item) => {
-                  const b = badgeStatus(item);
+                  const badge = obterBadgeManutencao(item);
                   return (
                     <div key={item.id} style={styles.movCard}>
                       <div style={styles.movTop}>
                         <span style={styles.movCodigo}>
-                          {item.patrimonio?.codigoPatrimonio ||
-                            "Manutenção #" + item.id}
+                          {item.patrimonio?.codigoPatrimonio || `Manutenção #${item.id}`}
                         </span>
                         <span
                           style={{
                             ...styles.statusPill,
-                            backgroundColor: b.bg,
-                            color: b.cor,
+                            backgroundColor: badge.bg,
+                            color: badge.cor,
                           }}
                         >
-                          {b.label}
+                          {badge.label}
                         </span>
                       </div>
                       {item.descricao && (
                         <div style={styles.movRota}>
                           {item.descricao.length > 80
-                            ? item.descricao.slice(0, 80) + "…"
+                            ? `${item.descricao.slice(0, 80)}…`
                             : item.descricao}
                         </div>
                       )}
                       <div style={styles.movMeta}>
-                        <span>
-                          {formatarData(
-                            item.dataAtualizacao ||
-                              item.dataAprovacao ||
-                              item.dataSolicitacao ||
-                              item.createdAt
-                          )}
-                        </span>
+                        <span>Solicitada em: {formatarData(item.dataSolicitacao)}</span>
                         {item.solicitante?.nome && (
-                          <span>Por: {item.solicitante.nome}</span>
+                          <span>Solicitante: {item.solicitante.nome}</span>
                         )}
                       </div>
                     </div>
@@ -659,7 +602,7 @@ export default function DashboardScreen() {
             </div>
 
             <p style={styles.footerHint}>
-              Patrimônios contabilizados: {stats.totalPatrimonios}
+              Patrimônios ativos contabilizados: {stats.totalPatrimonios}
             </p>
           </>
         )}
@@ -724,6 +667,25 @@ const styles = {
     animation: "spin 0.8s linear infinite",
   },
   loadingText: { fontSize: 13, color: "#64748b" },
+  erroBox: {
+    padding: 20,
+    border: "1px solid #fecaca",
+    borderRadius: 14,
+    backgroundColor: "#fff7f7",
+    color: "#991b1b",
+    textAlign: "center",
+    fontSize: 13,
+  },
+  tentarNovamente: {
+    marginTop: 8,
+    padding: "9px 14px",
+    border: "none",
+    borderRadius: 9,
+    backgroundColor: IFPE.primary,
+    color: "#ffffff",
+    fontWeight: 700,
+    cursor: "pointer",
+  },
   grid: {
     display: "grid",
     gridTemplateColumns: "repeat(2, 1fr)",
@@ -813,7 +775,7 @@ const styles = {
   hintApi: {
     margin: "10px 0 0 0",
     fontSize: 11,
-    color: "#94a3b8",
+    color: "#b45309",
     lineHeight: 1.4,
   },
   alertaCard: {
@@ -890,6 +852,7 @@ const styles = {
     fontSize: 11,
     color: "#94a3b8",
     marginTop: 6,
+    flexWrap: "wrap",
   },
   vazio: {
     fontSize: 13,

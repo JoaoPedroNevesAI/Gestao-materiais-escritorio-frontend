@@ -45,7 +45,7 @@ const ENTIDADES = [
 function formatarDataHora(valor) {
   if (!valor) return "—";
   const d = new Date(valor);
-  if (isNaN(d.getTime())) return String(valor);
+  if (Number.isNaN(d.getTime())) return String(valor);
   return d.toLocaleString("pt-BR", {
     day: "2-digit",
     month: "2-digit",
@@ -58,16 +58,25 @@ function formatarDataHora(valor) {
 function resumoJson(obj) {
   if (obj == null) return null;
   try {
-    const s = typeof obj === "string" ? obj : JSON.stringify(obj);
-    return s.length > 120 ? s.slice(0, 120) + "…" : s;
+    const s = typeof obj === "string" ? obj : JSON.stringify(obj, null, 0);
+    return s.length > 120 ? `${s.slice(0, 120)}…` : s;
   } catch {
     return String(obj);
   }
 }
 
+/** Aceita ROLE_ADM, ADM, ADMIN, etc. */
+function usuarioEhAdm(usuario) {
+  const role = String(usuario?.role || usuario?.perfil || "")
+    .trim()
+    .toUpperCase()
+    .replace(/^ROLE_/, "");
+  return role === "ADM" || role === "ADMIN" || role === "ADMINISTRADOR";
+}
+
 export default function AuditoriaScreen() {
   const { usuario } = useAuth();
-  const isAdm = usuario?.role === "ROLE_ADM";
+  const isAdm = usuarioEhAdm(usuario);
 
   const [registros, setRegistros] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -82,6 +91,8 @@ export default function AuditoriaScreen() {
   const [expandidoId, setExpandidoId] = useState(null);
 
   const [erroPermissao, setErroPermissao] = useState(false);
+  const [erroRota, setErroRota] = useState(false);
+  const [detalheErro, setDetalheErro] = useState("");
   const [toast, setToast] = useState({
     visivel: false,
     tipo: "info",
@@ -92,7 +103,7 @@ export default function AuditoriaScreen() {
     setToast({ visivel: true, tipo, mensagem });
 
   const carregar = useCallback(
-    async (pagina = page) => {
+    async (pagina = 0) => {
       if (!isAdm) {
         setErroPermissao(true);
         setLoading(false);
@@ -101,20 +112,19 @@ export default function AuditoriaScreen() {
 
       setLoading(true);
       setErroPermissao(false);
+      setErroRota(false);
+      setDetalheErro("");
+
+      const params = { page: pagina, size };
+      if (filtroAcao) params.acao = filtroAcao;
+      if (filtroEntidade) params.entidade = filtroEntidade;
+      if (filtroUsuarioId.trim()) {
+        const idNum = Number(filtroUsuarioId.trim());
+        if (!Number.isNaN(idNum)) params.usuarioId = idNum;
+      }
 
       try {
-        const params = {
-          page: pagina,
-          size,
-        };
-        if (filtroAcao) params.acao = filtroAcao;
-        if (filtroEntidade) params.entidade = filtroEntidade;
-        if (filtroUsuarioId.trim()) {
-          const idNum = Number(filtroUsuarioId.trim());
-          if (!isNaN(idNum)) params.usuarioId = idNum;
-        }
-
-        // baseURL já termina em /api → path /auditoria (não /api/auditoria)
+        // baseURL do axios deve terminar em /api → path relativo /auditoria
         const response = await api.get("/auditoria", { params });
         const data = response.data || {};
         const lista = Array.isArray(data.content)
@@ -124,30 +134,46 @@ export default function AuditoriaScreen() {
           : [];
 
         setRegistros(lista);
-        setTotalPages(
-          typeof data.totalPages === "number" ? data.totalPages : 1
-        );
+        setTotalPages(typeof data.totalPages === "number" ? data.totalPages : 1);
         setTotalElements(
-          typeof data.totalElements === "number"
-            ? data.totalElements
-            : lista.length
+          typeof data.totalElements === "number" ? data.totalElements : lista.length
         );
         setPage(typeof data.number === "number" ? data.number : pagina);
       } catch (error) {
         const status = error.response?.status;
+        const msgBackend =
+          error.response?.data?.message ||
+          error.response?.data?.error ||
+          "";
+
         if (status === 403) {
           setErroPermissao(true);
           setRegistros([]);
+          setDetalheErro(
+            msgBackend ||
+              "Backend recusou com 403. Quase sempre é role do JWT (precisa ROLE_ADM) ou Security do Spring desatualizado."
+          );
           mostrarToast(
-            "403: token/role sem ROLE_ADM ou backend desatualizado. Confira o login e a branch da API.",
+            "403 na auditoria: confira role no login e a branch do backend.",
             "erro"
           );
         } else if (status === 401) {
           mostrarToast("Sessão expirada. Faça login novamente.", "erro");
+        } else if (status === 404) {
+          setErroRota(true);
+          setRegistros([]);
+          setDetalheErro(
+            "404: path /api/auditoria não existe neste backend. Confira o controller e se a baseURL termina em /api."
+          );
+          mostrarToast("Rota de auditoria não encontrada (404).", "erro");
+        } else if (!error.response) {
+          setDetalheErro(
+            "Sem resposta do servidor (rede/CORS). Verifique se a API está no ar e o CORS libera o front."
+          );
+          mostrarToast("Erro de conexão com a API.", "erro");
         } else {
           mostrarToast(
-            error.response?.data?.message ||
-              "Não foi possível carregar a auditoria.",
+            msgBackend || "Não foi possível carregar a auditoria.",
             "erro"
           );
         }
@@ -155,13 +181,12 @@ export default function AuditoriaScreen() {
         setLoading(false);
       }
     },
-    [isAdm, page, size, filtroAcao, filtroEntidade, filtroUsuarioId]
+    [isAdm, size, filtroAcao, filtroEntidade, filtroUsuarioId]
   );
 
   useEffect(() => {
     carregar(0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [carregar]);
 
   const aplicarFiltros = () => {
     setPage(0);
@@ -174,6 +199,10 @@ export default function AuditoriaScreen() {
     carregar(nova);
   };
 
+  const roleAtual = usuario?.role || usuario?.perfil || "(sem role)";
+  const temToken =
+    typeof localStorage !== "undefined" && !!localStorage.getItem("@token");
+
   if (!isAdm) {
     return (
       <div style={styles.page}>
@@ -181,7 +210,10 @@ export default function AuditoriaScreen() {
           <IoAlertCircleOutline size={40} color="#dc2626" />
           <h3 style={styles.bloqueioTitulo}>Acesso restrito</h3>
           <p style={styles.bloqueioTexto}>
-            A auditoria é exclusiva de administradores (ROLE_ADM).
+            A auditoria é exclusiva de administradores.
+          </p>
+          <p style={styles.diag}>
+            Role no cliente: <code>{String(roleAtual)}</code>
           </p>
         </div>
       </div>
@@ -217,7 +249,6 @@ export default function AuditoriaScreen() {
           </button>
         </div>
 
-        {/* Filtros */}
         <div style={styles.filtrosCard}>
           <div style={styles.filtrosHeader}>
             <IoFilterOutline size={16} color={IFPE.primary} />
@@ -276,16 +307,31 @@ export default function AuditoriaScreen() {
           </button>
         </div>
 
-        {erroPermissao && (
+        {(erroPermissao || erroRota || detalheErro) && (
           <div style={styles.erroBox}>
             <IoAlertCircleOutline size={22} color="#dc2626" />
             <div>
-              <strong>Sem permissão (403)</strong>
+              <strong>
+                {erroPermissao
+                  ? "Sem permissão (403)"
+                  : erroRota
+                  ? "Rota não encontrada (404)"
+                  : "Falha ao carregar"}
+              </strong>
+              <p style={styles.erroTexto}>{detalheErro}</p>
+              <p style={styles.diag}>
+                Role no cliente: <code>{String(roleAtual)}</code>
+                {" · "}
+                Token: <code>{temToken ? "presente" : "ausente"}</code>
+                {" · "}
+                Path chamado: <code>GET /auditoria</code> (com baseURL …/api)
+              </p>
               <p style={styles.erroTexto}>
-                Confirme no Network: path final <code>/api/auditoria</code>,
-                header <code>Authorization: Bearer …</code>, e que o login
-                retornou <code>role: ROLE_ADM</code>. Token de colaborador ou
-                backend antigo também geram 403.
+                Checklist rápido: (1) Network → URL final deve ser{" "}
+                <code>…/api/auditoria</code>; (2) header{" "}
+                <code>Authorization: Bearer …</code>; (3) login devolveu{" "}
+                <code>ROLE_ADM</code>; (4) backend na branch com o controller de
+                auditoria liberado para ADM.
               </p>
             </div>
           </div>
@@ -296,7 +342,7 @@ export default function AuditoriaScreen() {
             <div style={styles.spinner} />
             <span style={styles.loadingText}>Carregando auditoria...</span>
           </div>
-        ) : registros.length === 0 && !erroPermissao ? (
+        ) : registros.length === 0 && !erroPermissao && !erroRota ? (
           <div style={styles.vazio}>
             <IoDocumentTextOutline size={48} color="#cbd5e1" />
             <p style={styles.vazioTitulo}>Nenhum registro encontrado</p>
@@ -311,12 +357,10 @@ export default function AuditoriaScreen() {
                 const aberto = expandidoId === item.id;
                 return (
                   <button
-                    key={item.id}
+                    key={item.id ?? `${item.dataHora}-${item.acao}`}
                     type="button"
                     style={styles.card}
-                    onClick={() =>
-                      setExpandidoId(aberto ? null : item.id)
-                    }
+                    onClick={() => setExpandidoId(aberto ? null : item.id)}
                   >
                     <div style={styles.cardTop}>
                       <span style={styles.pillAcao}>{item.acao || "—"}</span>
@@ -327,15 +371,13 @@ export default function AuditoriaScreen() {
                         {formatarDataHora(item.dataHora)}
                       </span>
                     </div>
-                    <div style={styles.cardBody}>
+                    <div>
                       <div style={styles.linha}>
                         <strong>
                           {item.usuarioNome || `Usuário #${item.usuarioId}`}
                         </strong>
                         {item.usuarioTipo && (
-                          <span style={styles.tipoUser}>
-                            {item.usuarioTipo}
-                          </span>
+                          <span style={styles.tipoUser}>{item.usuarioTipo}</span>
                         )}
                       </div>
                       {item.descricao && (
@@ -361,9 +403,7 @@ export default function AuditoriaScreen() {
                               </pre>
                             </div>
                             <div style={styles.detalheBloco}>
-                              <span style={styles.detalheLabel}>
-                                Dados novos
-                              </span>
+                              <span style={styles.detalheLabel}>Dados novos</span>
                               <pre style={styles.pre}>
                                 {resumoJson(item.dadosNovos) || "null"}
                               </pre>
@@ -531,6 +571,11 @@ const styles = {
     color: "#7f1d1d",
     lineHeight: 1.4,
   },
+  diag: {
+    margin: "8px 0 0 0",
+    fontSize: 11,
+    color: "#991b1b",
+  },
   loadingBox: {
     display: "flex",
     flexDirection: "column",
@@ -600,7 +645,6 @@ const styles = {
     fontSize: 11,
     color: "#94a3b8",
   },
-  cardBody: {},
   linha: {
     display: "flex",
     alignItems: "center",
