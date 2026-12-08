@@ -38,6 +38,8 @@ export default function DetalhesMaterialScreen() {
   const location = useLocation();
 
   const materialParam = location.state?.material || null;
+  const patrimonioDestaque = location.state?.patrimonioDestaque || null;
+  const patrimonioDestaqueId = patrimonioDestaque?.id ?? null;
   const materialId = paramId || materialParam?.id || null;
 
   const [materialAtual, setMaterialAtual] = useState(materialParam);
@@ -422,6 +424,9 @@ export default function DetalhesMaterialScreen() {
               const isSelected = patrimoniosSelecionados.some(
                 (p) => p.id === pat.id
               );
+              const isDestaque =
+                patrimonioDestaqueId != null &&
+                String(pat.id) === String(patrimonioDestaqueId);
               const statusBadge = obterStatusPatrimonioBadge(pat.status);
 
               return (
@@ -430,6 +435,7 @@ export default function DetalhesMaterialScreen() {
                   style={{
                     ...styles.patrimonioCard,
                     ...(isSelected ? styles.patrimonioCardSelecionado : {}),
+                    ...(isDestaque ? styles.patrimonioCardDestaque : {}),
                   }}
                 >
                   <div
@@ -446,6 +452,11 @@ export default function DetalhesMaterialScreen() {
                         <div style={styles.codigoPatrimonio}>
                           {pat.codigoPatrimonio}
                         </div>
+                        {isDestaque && (
+                          <div style={styles.patrimonioDestaqueTexto}>
+                            Patrimônio identificado pelo QR Code
+                          </div>
+                        )}
                         <div style={styles.localPatrimonio}>
                           Local:{" "}
                           {pat.local?.nome ||
@@ -1067,6 +1078,18 @@ const styles = {
   patrimonioCardSelecionado: {
     borderColor: IFPE.primary,
     backgroundColor: IFPE.primaryLight,
+  },
+  patrimonioCardDestaque: {
+    border: `2px solid ${IFPE.primary}`,
+    backgroundColor: "#f0fdf4",
+    boxShadow: "0 0 0 3px rgba(21, 128, 61, 0.12)",
+  },
+  patrimonioDestaqueTexto: {
+    display: "inline-block",
+    marginTop: 3,
+    color: IFPE.primaryDark,
+    fontSize: 11,
+    fontWeight: 700,
   },
   patrimonioCardTop: {
     display: "flex",
