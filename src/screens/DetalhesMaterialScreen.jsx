@@ -57,6 +57,8 @@ export default function DetalhesMaterialScreen() {
     loading: false,
   });
   const [modalExcluir, setModalExcluir] = useState(false);
+  const [qrImageErro, setQrImageErro] = useState(false);
+  const [qrImageVersao, setQrImageVersao] = useState(Date.now());
 
   const { usuario } = useAuth();
 
@@ -142,6 +144,8 @@ export default function DetalhesMaterialScreen() {
   };
 
   const abrirModalQrCode = (pat) => {
+    setQrImageErro(false);
+    setQrImageVersao(Date.now());
     setModalQrCode({
       visivel: true,
       patrimonio: pat,
@@ -161,6 +165,8 @@ export default function DetalhesMaterialScreen() {
         loading: false,
         patrimonio: resp.data || prev.patrimonio,
       }));
+      setQrImageErro(false);
+      setQrImageVersao(Date.now());
       mostrarToast("QR Code regenerado com sucesso!", "sucesso");
     } catch {
       setModalQrCode((prev) => ({ ...prev, loading: false }));
@@ -795,13 +801,24 @@ export default function DetalhesMaterialScreen() {
             {modalQrCode.patrimonio && (
               <>
                 <div style={styles.modalQrCodeBox}>
-                  <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(
-                      modalQrCode.patrimonio.codigoPatrimonio
-                    )}`}
-                    alt="QR Code"
-                    style={styles.modalQrImage}
-                  />
+                  {qrImageErro ? (
+                    <div style={styles.modalQrErro}>
+                      <IoQrCodeOutline size={34} color="#94a3b8" />
+                      <span>
+                        Imagem ainda não disponível no servidor. Peça ao
+                        administrador para regenerar o QR Code.
+                      </span>
+                    </div>
+                  ) : (
+                    <img
+                      src={`${BASE_URL}/qrcodes/${encodeURIComponent(
+                        modalQrCode.patrimonio.codigoPatrimonio
+                      )}.png?v=${qrImageVersao}`}
+                      alt={`QR Code do patrimônio ${modalQrCode.patrimonio.codigoPatrimonio}`}
+                      style={styles.modalQrImage}
+                      onError={() => setQrImageErro(true)}
+                    />
+                  )}
                 </div>
 
                 <div style={styles.modalQrInfoRow}>
@@ -819,8 +836,8 @@ export default function DetalhesMaterialScreen() {
                 </div>
 
                 <p style={styles.modalQrDica}>
-                  Aponte a câmera do leitor de qualquer celular para identificar
-                  este bem automaticamente.
+                  Use o leitor de QR Code do IFES Escritório para consultar
+                  automaticamente os dados deste patrimônio.
                 </p>
 
                 {usuario?.role === "ROLE_ADM" && (
@@ -1379,7 +1396,22 @@ const styles = {
     boxShadow: "0 4px 12px rgba(15, 23, 42, 0.06)",
     marginBottom: 16,
   },
-  modalQrImage: { width: 200, height: 200, display: "block" },
+  modalQrImage: { width: 240, height: 240, display: "block" },
+  modalQrErro: {
+    width: 240,
+    height: 240,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    padding: 16,
+    boxSizing: "border-box",
+    color: "#64748b",
+    fontSize: 12,
+    lineHeight: 1.4,
+    textAlign: "center",
+  },
   modalQrInfoRow: {
     display: "flex",
     flexDirection: "column",
