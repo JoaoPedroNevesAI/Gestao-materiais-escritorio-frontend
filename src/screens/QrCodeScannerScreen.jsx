@@ -102,8 +102,8 @@ export default function QrCodeScannerScreen() {
 
       await pararScanner();
 
-      // Ajuste o path se a rota de detalhe for outra no App.jsx
-      navigate(`/detalhes-material/${materialId}`, {
+      // Abre a rota de detalhes do material e envia o patrimônio lido para destaque.
+      navigate(`/materiais/detalhes/${materialId}`, {
         replace: true,
         state: {
           material: patrimonio.material || { id: materialId },
